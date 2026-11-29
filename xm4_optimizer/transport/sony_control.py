@@ -85,6 +85,19 @@ class SystemSetting(IntEnum):
     PAUSE_WHEN_REMOVED = 0x03
     AUTO_POWER_OFF = 0x04
     SPEAK_TO_CHAT = 0x05
+    ASSIGNABLE_BTN = 0x0D       # FUN_0823F188 case 0x0d (0..8)
+    ASSIGNABLE_BTN_REMOTE = 0x0E # case 0x0e (0..8)
+    VOICE_GUIDE_SETTING = 0x0C   # case 0x0c (0..1)
+    SOUND_QUALITY = 0x0F         # case 0x0f (0..1)
+    AUTO_PLAYBACK_STOP = 0x10    # case 0x10 (0..1)
+    DSEE_SYSTEM = 0x17
+    NC_ASM_MODE = 0x19
+    BT_POWER_OFF = 0x25
+    TEST_AT_ASYNC_LOG = 0x2A
+    TEST_BLE_ADV = 0x2C
+    TEST_ECO_TIMER = 0x31
+    STC_TRANS_TIME = 0x46
+    STC_RETURN_TIME = 0x47
 
 
 class AncMode(Enum):

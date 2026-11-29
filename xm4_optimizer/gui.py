@@ -51,7 +51,7 @@ except ImportError:  # pragma: no cover - older transports
     is_link_connected = None
 
 from tools.backup_nvdm import dump_nvdm_bytes
-from tools.mdr_nvdm_write import send_and_listen
+from tools.mdr_nvdm_write import build_nvdm_read_payload, build_nvdm_write_payload, send_and_listen
 
 MIN_FLASH_BATTERY = helpers.MIN_FLASH_BATTERY
 ANC_CHOICES = helpers.ANC_CHOICES
@@ -99,11 +99,51 @@ class App(_TkBase):
         self._chosen_files: dict[str, Path] = {}
         self._flashing = False
 
+        self._apply_style()
         self._build()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._load_eq_state()
         self.after(100, self._drain_log)
         self.after(200, self.refresh_status)
+
+    def _apply_style(self) -> None:
+        """A calm, modern theme using only stock Tk/ttk (no extra packages)."""
+        if tk is None:  # pragma: no cover
+            return
+        try:
+            self.tk.call("pkg_mgr", "require", "ttk::theme::clam")
+            ttk.Style(self).theme_use("clam")
+        except tk.TclError:  # pragma: no cover - very old Tk
+            pass
+        palette = dict(bg="#eef2f6", panel="#ffffff", fg="#1c2b3a",
+                       accent="#0b6fa4", muted="#5a6b7b", line="#d4dce4",
+                       danger="#9b2c2c", warn="#7a5b00")
+        try:
+            self.configure(bg=palette["bg"])
+            st = ttk.Style(self)
+            st.configure(".", background=palette["bg"], foreground=palette["fg"],
+                         font=("Segoe UI", 10))
+            st.configure("TFrame", background=palette["bg"])
+            st.configure("TLabel", background=palette["bg"], foreground=palette["fg"])
+            st.configure("TLabelframe", background=palette["bg"], bordercolor=palette["line"])
+            st.configure("TLabelframe.Label", background=palette["bg"],
+                         foreground=palette["accent"], font=("Segoe UI", 10, "bold"))
+            st.configure("TButton", background=palette["panel"], foreground=palette["fg"],
+                         padding=(10, 6), font=("Segoe UI", 10))
+            st.map("TButton", background=[("active", "#dce8f2")])
+            st.configure("TEntry", fieldbackground="#ffffff", padding=4)
+            st.configure("TCombobox", fieldbackground="#ffffff", padding=4)
+            st.configure("TCheckbutton", background=palette["bg"])
+            st.configure("TRadiobutton", background=palette["bg"])
+            st.configure("TNotebook", background=palette["bg"], tabmargins=(6, 4, 6, 0))
+            st.configure("TNotebook.Tab", background="#dde5ed", padding=(12, 6),
+                         font=("Segoe UI", 10))
+            st.map("TNotebook.Tab", background=[("selected", "#ffffff")],
+                   foreground=[("selected", palette["accent"])])
+            st.configure("Horizontal.TScale", background=palette["bg"])
+        except tk.TclError:  # pragma: no cover - partial theme support
+            pass
+        self._palette = palette
 
     # ---------- layout ----------
 
@@ -123,10 +163,12 @@ class App(_TkBase):
         firmware = ttk.Frame(tabs, padding=8)
         nvdm = ttk.Frame(tabs, padding=8)
         coeff = ttk.Frame(tabs, padding=8)
+        values = ttk.Frame(tabs, padding=8)
         spatial = ttk.Frame(tabs, padding=8)
         for frame, label in (
             (headset, "Headset"), (settings, "Settings"), (firmware, "Firmware"),
             (nvdm, "Backup & NVDM"), (coeff, "ANC coefficients"),
+            (values, "Changeable values"),
             (spatial, "Spatial (experimental)"),
         ):
             tabs.add(frame, text=label)
@@ -136,6 +178,7 @@ class App(_TkBase):
         self._build_firmware(firmware, pad)
         self._build_nvdm(nvdm, pad)
         self._build_coefficients(coeff, pad)
+        self._build_values(values, pad)
         self._build_spatial(spatial, pad)
         self._build_log(root)
 
@@ -316,6 +359,89 @@ class App(_TkBase):
             row=1, column=1, columnspan=3, sticky="w", padx=(6, 0), pady=(6, 0))
         self._button(box, "Inject...", self.inject_coefficients).grid(
             row=2, column=3, sticky="e", pady=(8, 0))
+
+    def _build_values(self, tab: "ttk.Frame", pad: dict) -> None:
+        """Expose every firmware value in plain language, with safety notes."""
+        pal = getattr(self, "_palette", {})
+
+        title = ttk.Label(tab, text="Change headphone settings",
+                          font=("Segoe UI", 15, "bold"), foreground=pal.get("accent", "#0b6fa4"))
+        title.grid(row=0, column=0, sticky="w", pady=(2, 2))
+        ttk.Label(tab, text="Change what the buttons do, the voice prompts, and other headphone "
+                            "behaviour. Choose a setting, press Read to see its current value, then "
+                            "type a new value and press Save. Nothing is changed until you confirm.",
+                  wraplength=680, justify="left", foreground=pal.get("muted", "#555")).grid(
+            row=1, column=0, sticky="w")
+        ttk.Label(tab, text="Read is safe. Saving writes to the headphones permanently. "
+                            "Back up first (Backup & NVDM tab).",
+                  foreground=pal.get("danger", "#8b0000"), wraplength=680,
+                  justify="left").grid(row=2, column=0, sticky="w", pady=(2, 8))
+
+        # ---- everyday settings ----
+        main = ttk.LabelFrame(tab, text="Everyday settings", padding=10)
+        main.grid(row=3, column=0, sticky="ew", **pad)
+        ttk.Label(main, text="1. Choose a setting").grid(row=0, column=0, sticky="w")
+        quick_items = ["beep_guidance", "test_vp_disable", "test_auto_power_off",
+                       "stc_enable", "dsee", "assignable_btn", "assignable_btn_remote",
+                       "test_nc_disable", "voice_language", "auto_playback_stop"]
+        self.call_item = tk.StringVar(value="beep_guidance")
+        ttk.Combobox(main, textvariable=self.call_item,
+                     values=[f"{helpers.nvdm_label(i)}  ({i})" for i in quick_items],
+                     state="readonly", width=38).grid(row=1, column=0, sticky="w", pady=(2, 8))
+        self.call_help = tk.StringVar(value=helpers.nvdm_help("beep_guidance"))
+        ttk.Label(main, textvariable=self.call_help, wraplength=440, justify="left",
+                  foreground=pal.get("muted", "#555")).grid(row=2, column=0, columnspan=2, sticky="w")
+        ttk.Label(main, text="Current value:").grid(row=3, column=0, sticky="w", pady=(8, 0))
+        self.call_current = tk.StringVar(value="(not read yet)")
+        ttk.Label(main, textvariable=self.call_current, font=("Consolas", 10),
+                  foreground=pal.get("accent", "#0b6fa4")).grid(row=3, column=1, sticky="w", pady=(8, 0))
+        ttk.Label(main, text="New value (1 = on, 0 = off; buttons use 0-8):").grid(row=4, column=0, sticky="w", pady=(6, 0))
+        self.call_new = tk.StringVar(value="")
+        ttk.Entry(main, textvariable=self.call_new, width=12).grid(row=4, column=1, sticky="w", pady=(6, 0))
+        self._button(main, "Read current value", self.read_quick_value).grid(row=5, column=0, sticky="w", pady=(10, 0))
+        self._button(main, "Save new value...", self.write_quick_value).grid(row=5, column=1, sticky="w", pady=(10, 0))
+        ttk.Label(main, text="Tip: press Read first, then copy the value you want to keep; "
+                             "only type a new value when you know what it does.",
+                  foreground=pal.get("muted", "#555"), wraplength=440,
+                  justify="left").grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
+        # ---- advanced / complete list ----
+        adv = ttk.LabelFrame(tab, text="All settings (advanced)", padding=10)
+        adv.grid(row=4, column=0, sticky="ew", **pad)
+        ttk.Label(adv, text="Only use this if a setting is not listed above. "
+                            "The explanation updates when you pick an item.",
+                  wraplength=440, justify="left", foreground=pal.get("muted", "#555")).grid(
+            row=0, column=0, columnspan=3, sticky="w")
+        ttk.Label(adv, text="Setting:").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        self.all_nvdm_item = tk.StringVar(value="test_nc_disable")
+        ttk.Combobox(adv, textvariable=self.all_nvdm_item,
+                     values=[f"{helpers.nvdm_label(i)}  ({i})" for i in helpers.NVDM_WHITELIST],
+                     width=42).grid(row=1, column=1, sticky="w", pady=(6, 0))
+        self.all_help = tk.StringVar(value=helpers.nvdm_help("test_nc_disable"))
+        ttk.Label(adv, textvariable=self.all_help, wraplength=440, justify="left",
+                  foreground=pal.get("muted", "#555")).grid(row=2, column=0, columnspan=3, sticky="w")
+        ttk.Label(adv, text="New value (text or hex):").grid(row=3, column=0, sticky="w", pady=(6, 0))
+        self.all_nvdm_value = tk.StringVar(value="")
+        ttk.Entry(adv, textvariable=self.all_nvdm_value, width=16).grid(row=3, column=1, sticky="w", pady=(6, 0))
+        self.all_nvdm_hex = tk.BooleanVar(value=False)
+        ttk.Checkbutton(adv, text="Treat value as hex", variable=self.all_nvdm_hex).grid(
+            row=3, column=2, sticky="w", pady=(6, 0))
+        self._button(adv, "Read", self.read_any_nvdm_item).grid(row=4, column=0, sticky="w", pady=(10, 0))
+        self._button(adv, "Save all to a file...", self.read_all_nvdm_items).grid(row=4, column=1, sticky="w", pady=(10, 0))
+        self._button(adv, "Save new value...", self.write_any_nvdm_item).grid(row=4, column=2, sticky="e", pady=(10, 0))
+
+        # keep these for the read-all/write handlers
+        self.all_nvdm_group = tk.StringVar(value="config")
+        self.param_key = tk.StringVar(value="0x0D assign_btn")
+        self.param_value = tk.StringVar(value="")
+
+        # live help updates
+        for var, target in ((self.call_item, self.call_help), (self.all_nvdm_item, self.all_help)):
+            def _changed(*_a, target=target, var=var):
+                raw = var.get()
+                item = raw.rsplit("(", 1)[-1].rstrip(")") if "(" in raw else raw
+                target.set(helpers.nvdm_help(item))
+            var.trace_add("write", _changed)
 
     def _build_spatial(self, tab: "ttk.Frame", pad: dict) -> None:
         ttk.Label(tab, text="EXPERIMENTAL PROTOTYPE: Linux PipeWire + EasyEffects + AeroSpatial. "
@@ -890,6 +1016,215 @@ class App(_TkBase):
         rc, text = result  # type: ignore[misc]
         self.write_log(text.rstrip() if text else "  (no output)")
         self.write_log(f"  Command finished with exit {rc} (0 means success).")
+
+    # ---------- changeable values ----------
+
+    def _require_mac(self) -> Optional[str]:
+        mac = self.mac_var.get().strip() if tk is not None else ""
+        mac = mac or self.mac or find_connected_xm4_mac()
+        if not mac:
+            messagebox.showerror("No headset", "Connect the WH-1000XM4 or enter its MAC.")
+        return mac
+
+    def _param_code(self) -> Optional[int]:
+        try:
+            return int(self.param_key.get().split()[0], 16)
+        except (ValueError, IndexError):
+            return None
+
+    def _current_item(self, var: "tk.StringVar") -> str:
+        raw = var.get().strip()
+        if "(" in raw:
+            return raw.rsplit("(", 1)[-1].rstrip(")").strip()
+        return raw
+
+    def read_quick_value(self) -> None:
+        item = self._current_item(self.call_item)
+        if not item:
+            return
+        mac = self._require_mac()
+        if not mac:
+            return
+        def done(result: object) -> None:
+            text = str(result or "").strip()
+            lines = [line.strip() for line in text.splitlines() if "/" in line and "=" in line]
+            self.call_current.set(lines[-1] if lines else (text[:120] if text else "(no reply)"))
+        self.run_task(f"Read {helpers.nvdm_label(item)}",
+                      lambda: self._read_value_text(mac, item), capture_output=True, on_done=done)
+
+    def _read_value_text(self, mac: str, item: str) -> str:
+        replies = send_and_listen(mac, build_nvdm_read_payload("config", item), listen_s=2.0)
+        text = helpers.describe_nvdm_read(replies)
+        print(text)
+        return text
+
+    def write_quick_value(self) -> None:
+        item = self._current_item(self.call_item)
+        raw = self.call_new.get().strip()
+        if not item or not raw:
+            messagebox.showerror("Missing value", "Enter a new value first.")
+            return
+        try:
+            value = helpers.parse_value(raw, False)
+            if not value:
+                raise ValueError
+        except ValueError as e:
+            messagebox.showerror("Bad value", str(e))
+            return
+        if not messagebox.askyesno("Save setting?",
+                                   f"Set {helpers.nvdm_label(item)} to {value.hex()}?\n\n"
+                                   "This is saved permanently in the headphones."):
+            return
+        mac = self._require_mac()
+        if not mac:
+            return
+        self.run_task(f"Save {helpers.nvdm_label(item)}",
+                      lambda: self._write_any_nvdm_task(mac, "config", item, value), capture_output=True)
+
+    def read_mdr_param(self) -> None:
+        code = self._param_code()
+        if code is None:
+            return
+        mac = self._require_mac()
+        if not mac:
+            return
+        self.run_task("Read MDR parameter",
+                      lambda: self._read_mdr_param_task(mac, code), capture_output=True)
+
+    def _read_mdr_param_task(self, mac: str, code: int) -> int:
+        from xm4_optimizer.transport.sony_control import Code as Cmd
+        with SonyControlClient.connect(mac) as client:
+            reply = client.request(bytes([Cmd.SYSTEM_GET, code, 0x00]), (Cmd.SYSTEM_RET,))
+        print(f"  F6 {code:02X} 00 -> {reply.hex()}")
+        return 0
+
+    def read_all_mdr_params(self) -> None:
+        mac = self._require_mac()
+        if not mac:
+            return
+        self.run_task("Read all MDR parameters",
+                      lambda: self._read_all_mdr_params_task(mac), capture_output=True)
+
+    def _read_all_mdr_params_task(self, mac: str) -> int:
+        from xm4_optimizer.transport.sony_control import Code as Cmd
+        with SonyControlClient.connect(mac) as client:
+            for code, name in sorted(helpers.MDR_SYSTEM_PARAMS.items()):
+                try:
+                    reply = client.request(bytes([Cmd.SYSTEM_GET, code, 0x00]), (Cmd.SYSTEM_RET,))
+                    print(f"  0x{code:02X} {name:22s}: {reply.hex()}")
+                except SonyControlError:
+                    print(f"  0x{code:02X} {name:22s}: no reply")
+        return 0
+
+    def write_mdr_param(self) -> None:
+        code = self._param_code()
+        if code is None:
+            return
+        raw = self.param_value.get().strip()
+        try:
+            value = int(raw, 0)
+            if not 0 <= value <= 0xFF:
+                raise ValueError
+        except ValueError:
+            messagebox.showerror("Bad value", "Enter a byte value such as 1 or 0x03.")
+            return
+        if not messagebox.askyesno("Confirm write",
+                                   f"Write {value} to MDR parameter 0x{code:02X}? "
+                                   "Read it back first and keep a backup."):
+            return
+        mac = self._require_mac()
+        if not mac:
+            return
+        self.run_task("Write MDR parameter",
+                      lambda: self._write_mdr_param_task(mac, code, value), capture_output=True)
+
+    def _write_mdr_param_task(self, mac: str, code: int, value: int) -> int:
+        from xm4_optimizer.transport.sony_control import Code as Cmd
+        with SonyControlClient.connect(mac) as client:
+            client._send(bytes([Cmd.SYSTEM_SET, code, 0x01, value]))
+            time.sleep(0.2)
+            reply = client.request(bytes([Cmd.SYSTEM_GET, code, 0x00]), (Cmd.SYSTEM_RET,))
+        print(f"  F8 {code:02X} 01 {value:02X} -> readback {reply.hex()}")
+        return 0
+
+    def read_any_nvdm_item(self) -> None:
+        mac = self._require_mac()
+        if not mac:
+            return
+        group = self.all_nvdm_group.get().strip() or "config"
+        item = self._current_item(self.all_nvdm_item)
+        if not item:
+            return
+        self.run_task("Read NVDM item",
+                      lambda: self._read_any_nvdm_task(mac, group, item), capture_output=True)
+
+    def _read_any_nvdm_task(self, mac: str, group: str, item: str) -> int:
+        replies = send_and_listen(mac, build_nvdm_read_payload(group, item), listen_s=2.0)
+        print(helpers.describe_nvdm_read(replies))
+        return 0
+
+    def read_all_nvdm_items(self) -> None:
+        mac = self._require_mac()
+        if not mac:
+            return
+        path = filedialog.asksaveasfilename(title="Save all NVDM item values",
+                                            defaultextension=".txt",
+                                            initialfile="xm4-nvdm-values.txt")
+        if not path:
+            return
+        self.run_task("Read all NVDM items",
+                      lambda: self._read_all_nvdm_task(mac, path), capture_output=True)
+
+    def _read_all_nvdm_task(self, mac: str, path: str) -> int:
+        from tools.mdr_nvdm_write import build_nvdm_read_payload
+        lines = []
+        for i, item in enumerate(helpers.NVDM_WHITELIST, 1):
+            for attempt in range(4):
+                try:
+                    replies = send_and_listen(mac, build_nvdm_read_payload("config", item), listen_s=1.2)
+                    text = helpers.describe_nvdm_read(replies)
+                    lines.append(f"{item}: {text}")
+                    print(f"  [{i}/79] {item}: {text}")
+                    break
+                except OSError as e:
+                    if attempt == 3:
+                        lines.append(f"{item}: ERROR {e}")
+                        print(f"  [{i}/79] {item}: ERROR {e}")
+                    else:
+                        time.sleep(2)
+            time.sleep(0.3)
+        Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        print(f"  Saved {len(lines)} values to {path}")
+        return 0
+
+    def write_any_nvdm_item(self) -> None:
+        group = self.all_nvdm_group.get().strip() or "config"
+        item = self._current_item(self.all_nvdm_item)
+        raw = self.all_nvdm_value.get().strip()
+        try:
+            value = helpers.parse_value(raw, self.all_nvdm_hex.get())
+        except ValueError as e:
+            messagebox.showerror("Bad value", str(e))
+            return
+        if not item or not value:
+            messagebox.showerror("Missing", "Enter an item and a value.")
+            return
+        if not messagebox.askyesno("Confirm persistent write",
+                                   f"Write {value.hex()} to {group}/{item}? "
+                                   "This survives a reboot. Back up first."):
+            return
+        mac = self._require_mac()
+        if not mac:
+            return
+        self.run_task("Write NVDM item",
+                      lambda: self._write_any_nvdm_task(mac, group, item, value), capture_output=True)
+
+    def _write_any_nvdm_task(self, mac: str, group: str, item: str, value: bytes) -> int:
+        replies = send_and_listen(mac, build_nvdm_write_payload(group, item, value), listen_s=2.0)
+        print("  write replies:", " ".join(r.hex() for r in replies))
+        readback = send_and_listen(mac, build_nvdm_read_payload(group, item), listen_s=1.5)
+        print("  readback:", helpers.describe_nvdm_read(readback))
+        return 0
 
     # ---------- spatial ----------
 
