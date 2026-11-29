@@ -27,9 +27,11 @@ Every claim in this repository is graded by evidence in **[docs/STATUS.md](docs/
 | ANC filter synthesis and dry-run | `python3 -m xm4_optimizer --mock --dry-run` | Simulation only |
 | `inject` / `verify` / `rollback` of ANC filters (legacy tool) | — | **Disabled on hardware.** Their storage model is contradicted by a real dump ([details](docs/STATUS.md#anc-calibration-inject-verify-rollback)). They run with `--mock` only. |
 | Persistent ANC coefficient injection | `python3 tools/anc_coeff_inject.py --mac <MAC> --gain 7.5` | **Device-verified on v2.5.0 (2026-11-20):** NCOPTSET bias + a real NC Optimizer run writes a non-identity `config/optimizer_coeff` that survives a power cycle. Verify the stored words and check for howling; the DSP transforms the bias. ([details](docs/STATUS.md#anc-calibration-inject-verify-rollback)) |
-| Desktop control app (Headset, Settings, Firmware, Backup & NVDM, ANC coefficients, Spatial) | `python3 -m xm4_optimizer.gui` or `xm4-optimizer-gui` | Runs on Linux (launched and checked here); Windows and macOS backends are included but not device-tested here |
+| Desktop control app (Headset, Settings, Firmware, Backup & NVDM, ANC coefficients, Changeable values, Spatial) | `python3 -m xm4_optimizer.gui` or `xm4-optimizer-gui` | Runs on Linux (launched and checked here); Windows and macOS backends are included but not device-tested here. The **Changeable values** tab reads/writes all 79 whitelisted NVDM items and MDR system parameters, with plain-language help for non-programmers. |
 | Spatial audio (AeroSpatial: PipeWire + Steam Audio) | see [aerospatial/pipewire/README.md](aerospatial/pipewire/README.md) | Experimental; failed its first listening test |
 | Custom voice prompt packs | — | One Disco Elysium pack was installed and heard on the test unit; the installer script is not in the repo, CLI support is planned ([details](docs/STATUS.md#voice-prompts)) |
+| ANC off at startup | — | **Not possible** on retail firmware: ANC is forced on at boot in firmware, and `test_nc_disable` is reverted by the power-off cache flush. See [STATUS.md](docs/STATUS.md#verified-findings-2026-11-30-write-paths-boot-anc-logs). |
+| Read/write all firmware settings from the GUI | `python3 -m xm4_optimizer.gui` → "Changeable values" tab | Device-verified: 79 MDR `0xFF/6` whitelist items and the MDR system parameters can be read and written without a firmware patch ([details](docs/STATUS.md#verified-findings-2026-11-30-write-paths-boot-anc-logs)) |
 
 ## Requirements
 
@@ -108,7 +110,7 @@ python3 -m xm4_optimizer settings set eq-preset 0             # EQ off
 python3 -m xm4_optimizer settings set eq-bands 0,0,0,2,6,10   # six gains in dB, -10..10
 ```
 
-Supported keys: `touch-panel`, `multipoint`, `dsee`, `connection-quality`, `pause-when-removed`, `auto-power-off`, `speak-to-chat`, `voice-guidance`, `eq-preset`, `eq-bands`. Voice guidance uses MDR Table 2; the language **pack** itself is a large CDN download handled by Sony's app and is not implemented here.
+Supported keys: `touch-panel`, `multipoint`, `dsee`, `connection-quality`, `pause-when-removed`, `auto-power-off`, `speak-to-chat`, `voice-guidance`, `eq-preset`, `eq-bands`. Voice guidance uses MDR Table 2; the language **pack** itself is a large CDN download handled by Sony's app and is not implemented here. For the 79 raw NVDM keys (including `assignable_btn`, `assignable_btn_remote`, `eq_custom1/2`, `stc_*`, `boot_option`) use the desktop app's **Changeable values** tab or `tools/mdr_nvdm_write.py` — these go through the MDR `0xFF/6` whitelist and persist across reboot.
 
 ## 3c. Persistent ANC coefficient injection (device-verified on v2.5.0)
 

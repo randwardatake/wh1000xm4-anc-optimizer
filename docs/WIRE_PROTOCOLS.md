@@ -82,14 +82,16 @@ struct race_header_t {         // <BBHH (6 bytes, little-endian)
 | Opcode (`cmd_id`) | Name | Request Payload | Response Payload |
 |---|---|---|---|
 | `0x0403` | `FLASH_PAGE_READ` | `<BBI` (`storage_type=0x00`, `page_shift=0x01`, `uint32_t address`) | `<BI` (`return_code`, `uint32_t address`) + `uint8_t data[256]`. Note: the device-tested backup tool takes page data at byte 14 of the full frame (6-byte header + 8 bytes), i.e. 3 bytes later than this layout implies; reconcile before relying on it. |
-| `0x0402` | `FLASH_PAGE_PROGRAM` | `<BBBI` (`storage_type`, `num_pages=0x01`, `uint8_t fota_crc8`, `uint32_t address`) + `uint8_t data[256]`. For FOTA, `storage_type` and the absolute `address` come from the `0x1C00` reply (device-verified 2026-10-26: storage `0x01`, partition at `0x00510000`). | `<BI` (`return_code`, `uint32_t address`) |
+| `0x0402` | `FLASH_PAGE_PROGRAM` | `<BBBI` (`storage_type`, `num_pages=0x01`, `uint8_t fota_crc8`, `uint32_t address`) + `uint8_t data[256]`. For FOTA, `storage_type` and the absolute `address` come from the `0x1C00` reply (device-verified 2026-10-26: storage `0x01`, partition at `0x00510000`). The FOTA-session header uses `head=0x15`. | `<BI` (`return_code`, `uint32_t address`) |
 | `0x0404` | `FLASH_PARTITION_ERASE` | `<BII` (`storage_type`, `uint32_t length=0x1000`, `uint32_t address`), one command per 4 KB block at an absolute address inside the `0x1C00` partition. Erasing at address 0 on storage 0 is refused with status `0x02` (device-verified 2026-10-26). | `<BI` (`return_code`, `uint32_t address`) |
 | `0x1C00` | `FOTA_PARTITION_INFO` | `00` | `status`, `uint8_t partition_id`, `uint8_t storage_type`, `uint32_t address`, `uint32_t length` (little-endian). Device-verified 2026-10-26: `00 00 01 00 00 51 00 00 f0 5f 00`. |
 | `0x0F92` | `ATCI_TUNNEL` | ASCII AT command string terminated with `\r\n` | ASCII AT response (`+HWPTOOL: ...\r\n\r\nOK\r\n`) |
 
 ### 3.3 Airoha FOTA Page Checksum (`fota_crc8`)
 
-Each 256-byte page written via `0x0402` (`FLASH_PAGE_PROGRAM`) includes a 1-byte `fota_crc8` computed using **CRC-8 Maxim/Dallas** (polynomial `0x31`, $x^8 + x^5 + x^4 + 1$, initial value `0x00`) with the final 8-bit register **bit-reversed**:
+> **Correction 2026-11-30:** the algorithm below (CRC-8 Maxim/Dallas with final bit-reversal) is what `tools/flash_firmware.py:page_crc()` uses and is what shipped the official image, but cross-checking against the open-source `librace` implementation (`auracast-research/race-toolkit`) shows the firmware `fota_checksum` is a **different table-driven variant**: `cs=0; for b: cs=TBL1[cs^b]; return (TBL2[cs>>4] | (TBL2[cs&0xF]<<4)) & 0xFF` with a 256-byte table (`poly 0x31`) and `TBL2=[0,8,4,12,2,10,6,14,1,9,5,13,3,11,7,15]`. For the patched page both variants happen to give `0x3f`. The official flasher is proven; the discrepancy matters only when crafting custom page writes.
+
+Each 256-byte page written via `0x0402` (`FLASH_PAGE_PROGRAM`) includes a 1-byte `fota_crc8`. `tools/flash_firmware.py` computes it with **CRC-8 Maxim/Dallas** (polynomial `0x31`, $x^8 + x^5 + x^4 + 1$, initial value `0x00`) with the final 8-bit register **bit-reversed**:
 
 ```python
 def compute_fota_checksum(data: bytes) -> int:
@@ -130,6 +132,8 @@ def compute_fota_checksum(data: bytes) -> int:
 ### 3.3c ATCI Tunnel Status
 
 **ATCI (0x0F92)** — **Dead on retail firmware 2.5.0.** Live test 2026-10-26: sending `AT\r\n` and `ATI\r\n` over RACE opcode `0x0F92` produced no response (timeout). The ATCI tunnel may be disabled in retail firmware. The `AT+HWPTOOL=COEFSET` path documented below is therefore not viable on v2.5.0.
+
+**ATCI relay (`0x020C` / `0x020D` + `0x0A00`)** — the relay **is** live on v2.5.0 (2026-11-30): `0x020C` enables it (`05 5b 04 00 0c 02 00 01`), `0x020D` disables it. AT commands sent as `0x0A00` tunnel payloads return only a 9-byte **status** packet, not the AT text: `AT`→`00`, `AT+SYSLOG?`→`47` ('G'), `AT+XATASYNCLOG?`→`59` ('Y'), `AT+EPORT=0`→`3d` ('='). No unsolicited log text appears on RFCOMM ch21. `atci_send_data` (`FUN_082057f0` → `FUN_08205354`) routes text through `FUN_08245c40` (the FOTA tunnel) when `DAT_082053fc==1`; that path is separate from the RACE response and was not captured. USB syslog uses `FUN_081cfecc` (USB callback 100) → `FUN_081d0050` → ring buffer, but live USB capture is blocked because the Sony HID node re-enumerates away after a Bluetooth reconnect.
 
 ### 3.4 ATCI DSP Coefficient Commands (`0x0F92`)
 

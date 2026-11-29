@@ -162,7 +162,7 @@ NVDM_LABELS = {
     "multi_device": ("Multipoint", "Allow two devices at once. 1 byte flag. Advanced."),
     "recnt_addr": ("Recent device", "Connection history. Read-only in practice."),
     "power_off_reason": ("Last power-off reason", "Debug history. Read-only in practice."),
-    "test_nc_disable": ("ANC off at startup", "Set to 1 to start with ANC off, 0 to restore. Verified with readback."),
+    "test_nc_disable": ("ANC off at startup (test flag)", "Do not rely on this: writing 1 is accepted and reads back, but the power-off cache flush restores it to 0 on the next boot. Live test showed ANC still starts ON. Keep at 0."),
 }
 MDR_LABELS = {
     0x0c: ("Voice guidance setting", "1 byte: spoken prompts on/off."),
