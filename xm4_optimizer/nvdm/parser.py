@@ -1,6 +1,6 @@
-"""Full 128KB Airoha NVDM Partition Image Parser and Serializer.
+"""Airoha NVDM Partition Image Parser and Serializer (128 KB mock, 512 KiB hardware).
 
-Scans 32 Physical Erase Blocks (PEBs) across 0x000DF000, validates PEB and Item headers,
+Scans 32 (mock) or 128 (hardware) Physical Erase Blocks (PEBs), validates PEB and Item headers,
 computes 16-bit interleaved checksums and BKDR hashes, resolves duplicate items
 via RFC 1982 modular sequence comparison, and extracts CXD90050 calibration parameters.
 """

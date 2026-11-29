@@ -12,7 +12,7 @@ An SDP browse (`sdptool browse <MAC>`) on a retail WH-1000XM4 (`v3.0.1`) exposes
 
 | RFCOMM Channel | Service Name | Service UUID | Protocol | Notes |
 |---|---|---|---|---|
-| **Channel 11** | `Serial MC` | `b9b213ce-eeab-49e4-8fd9-aa478ed1b26b` | **Sony MDR v1/v2** | Active control & FOTA mode switch channel on v3.0.1. (Channel 9 `Serial HPC` is advertised in SDP but ignores `00 00` connect frames on v3.0.1.) |
+| **Channel 11** | `Serial MC` | `b9b213ce-eeab-49e4-8fd9-aa478ed1b26b` | **Sony MDR v1/v2** | Sony MDR v1/v2 framing and update-mode handshake only; it acknowledges frames but answers no GET requests. Not the everyday control channel (see correction above). |
 | **Channel 21** | `Airoha_APP` | `8901dfa8-5c7e-4d8f-9f0c-c2b70683f5f0` | **Airoha RACE / ATCI** | Direct binary flash access (`0x0402`/`0x0403`/`0x0404`) and Hayes ATCI command tunnel (`0x0F92`). |
 
 ---

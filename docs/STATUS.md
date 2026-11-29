@@ -1,6 +1,6 @@
 # Project Status and Evidence Ledger
 
-Last reviewed: 2026-10-28. This file is the single place where claims about the project are graded by evidence. If another document disagrees with this file, this file wins until the other document is fixed.
+Last reviewed: 2026-11-29. This file is the single place where claims about the project are graded by evidence. If another document disagrees with this file, this file wins until the other document is fixed.
 
 ## Evidence levels
 
@@ -219,5 +219,14 @@ A real dump contains items such as `production/bt_addr`, `production/model_seria
 
 - License: the repository is GPL-3.0-or-later. README and `pyproject.toml` wrongly said MIT.
 - README preset paths pointed to files that do not exist.
-- The README test count (407) was outdated. The suite currently has 430 tests.
+- Test counts have changed repeatedly; the current suite is **506 tests (501 passed, 5 skipped)** as reported in README.md. This file no longer tracks a fixed number.
 - Turkish documents were translated to English. Agent working notes were removed from the repository; their verified content is summarized here.
+
+
+## Corrections added 2026-11-29 (post-publication audit)
+
+- The GitHub README of the original post described a `sonyctl` C++20 CLI. No such tool exists in this repository; all entry points are Python (`xm4-optimizer`, `xm4-optimizer-gui`). The only C++ code is the unrelated `aerospatial` PipeWire/Steam Audio prototype.
+- "Bit-exact rollback from a 128 KB backup" was never implemented: `xm4_optimizer/safety/rollback.py` validates the backup but sends identity coefficients via NCOPTSET; retail firmware blocks flash writes. Do not rely on a flash-level restore.
+- The post's "Partition 6 / 0x000DF000 / 128 KB / 32 PEBs" NVDM description is not what the working tool uses. Real hardware exposes a 512 KiB store (128 PEBs) via logical NVDM addressing (`storage_type=1`, addresses from 0). The 128 KB/32 PEB layout and `0x000DF000` exist only in legacy mock/compat code and stale docstrings.
+- The claimed PnP descriptor change `0x0301 → 0x0250` was not implemented or observed by this project. `0x0301` is the RACE SDK-version opcode (which gets no reply on v2.5.0); `0x0250` appears only in the Bluetooth Modalias string.
+- Full decompilation now covers **7,158 functions across three CPU sections** (5,406 ARM CM4 + 1,515 Xtensa DSP1 + 237 Xtensa DSP2), not only the 5,406 section-4 functions recorded above. The readable source tree is in the private companion repository referenced by `docs/research/DECOMPILED_SOURCE.md`.
