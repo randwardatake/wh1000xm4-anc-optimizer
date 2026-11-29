@@ -20,7 +20,7 @@ Last reviewed: 2026-10-28. This file is the single place where claims about the 
 | A 512 KiB NVDM store (128 × 4 KiB blocks) can be read with RACE `0x0403` page reads, `storage_type=1`, addresses starting at 0 | Device-verified | `tools/backup_nvdm.py`. All 128 blocks start with the `NVDM` magic. |
 | NVDM reads need the MDR update-mode handshake first | **Contradicted** | Full 512 KiB reads without it worked three times on 2026-10-26 (about 70 s while streaming, 22 s idle); the owner reported that video playback was not interrupted. |
 | NVDM lives in "Partition 6" at flash address `0x000DF000`, size 128 KB | Unverified / partly contradicted | The working tool uses logical NVDM addressing, not a physical flash address, and the store it reads is 512 KiB, not 128 KB. The physical location is unknown. `RfcommDeviceTransport.read_flash_page` was corrected on 2026-11-20 to use `storage_type=1` and a logical address; the former `storage_type=0` at `0x000DF000` path could not read NVDM on real hardware. |
-| NVDM item header layout and checksum | Device-verified | The repository parser (`python3 -m xm4_optimizer parse <dump>`) validates the checksum and name hash of all active items in a real dump. The corrected layout is in [HARDWARE_AND_NVDM.md](HARDWARE_AND_NVDM.md). A dump taken 2026-11-20 on firmware 2.5.0 contained 128 valid PEBs, 231 active items and 0 corrupted items; `config/*` includes `eq_preset`, `eq_manual`, `eq_custom1/2`, `beep_guidance`, `stc_enable`, `test_vp_disable`, `test_nc_disable`, `test_auto_power_off` and an identity `optimizer_coeff`. |
+| NVDM item header layout and checksum | Device-verified | The repository parser (`python3 -m xm4_optimizer parse <dump>`) validates the checksum and name hash of all active items in a real dump. The corrected layout is in [HARDWARE_AND_NVDM.md](HARDWARE_AND_NVDM.md). A dump taken 2026-11-20 on firmware 2.5.0 contained 128 valid PEBs, 231 active items and 0 corrupted items; `config/*` includes `eq_preset`, `eq_manual`, `eq_custom1/2`, `beep_guidance`, `stc_enable`, `test_vp_disable`, `test_nc_disable`, `test_auto_power_off` and an identity `optimizer_coeff` (before the 2026-11-20 injection test). |
 | 16 MB NOR flash, bootloader / FOTA / voice-prompt address map | Unverified | No partition table read has been published. |
 | The Sony control service is UUID `96cc203e-5068-46ad-b32d-e316f5e069ba` with the MDR v1 framing used by [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge) | Device-verified | Live test 2026-10-26: firmware version request returned `"2.5.0"`, battery returned 80%, ambient-sound GET returned the current mode, and SET to ambient (level 10) and back to noise cancelling was confirmed by readback. |
 | Channel 11 (`b9b213ce…`, "Serial MC") is the control channel | **Contradicted** | Live test 2026-10-26: it sends a hello frame and ACKs every frame, but answers no GET request. The backup tool uses it only for the update-mode handshake. |
@@ -85,7 +85,7 @@ Key RAM addresses from decompilation:
 |---|---|---|
 | `0x10004048` | CXD90050 NC state struct base | Global pointer `DAT_082b1acc`. Live read returned `0x00000013` at offset 0 (state field, not pointer). |
 | `0x100040C8` | Pointer to 40-byte coefficient heap buffer | `*(struct + 0x80)`. **Live read: `*(0x100040C8) = 0x1001A7B8`** — this is the heap-allocated coefficient buffer. 40 bytes read: identity biquad `[0x10000000, 0, 0, 0, 0, 0x10000000, 0, 0, 0, 0]` (big-endian Q4.28, where 0x10000000 = 1.0). |
-| `0x1001A7B8` | Live coefficient buffer (40 bytes, heap) | **Device-verified**. Contains 2 × 5 Q4.28 biquad coefficients in big-endian. READ_ADDRESS returns LE words, so `0x10000000` BE reads as `0x00000010` LE. WRITE_ADDRESS verified: wrote test pattern, readback matched, original restored. **This is the inject target.** |
+| `0x1001A7B8` | Live coefficient buffer (40 bytes, heap) | **Device-verified**. Contains 2 × 5 Q4.28 biquad coefficients in big-endian. READ_ADDRESS returns LE words, so `0x10000000` BE reads as `0x00000010` LE. WRITE_ADDRESS verified: wrote test pattern, readback matched, original restored. Direct writes here do **not** persist; it is the readback/restore target after a successful optimizer injection. |
 | `0x100798B4` | `optimizer_is_optimized` flag | Zeroed in `FUN_082bb5d8`. Live read confirmed: `0x00000000`. |
 | `0x100797AC` | CXD90050 state flags | `DAT_082b0360`. Bit 0 at `+4` set after coefficient update. Live read: `0x00B313FF`. |
 
@@ -95,28 +95,20 @@ NCOPTSET handler analysis (2026-10-27): Function at `0x0820F0B0` (`atci_cmd_hdlr
 
 Byte-swap confirmed in decompile: `FUN_082bb5d8` line 131–132 does `val << 24 | (val >> 8 & 0xFF) << 16 | (val >> 16 & 0xFF) << 8 | val >> 24` — full 32-bit endian swap on each of the 10 words before NVDM write. This confirms NVDM stores big-endian Q4.28, while CXD90050 receives big-endian (the swap happens before both the DSP call and the NVDM write, from the LE optimizer output).
 
-### Inject strategy (updated after Ghidra decompilation)
+### Inject strategy (device-verified 2026-11-20)
 
-The decompilation reveals the complete coefficient pipeline. Two inject paths:
+Direct RAM writes are **not** the persistence path: the three 2026-10-28 power-cycle tests with WRITE_ADDRESS markers at `0x10004058` and/or `0x1001A7B8` left `config/optimizer_coeff` at identity. The firmware writes NVDM from the optimizer result struct, not from those buffers. The working sequence is:
 
-**Path A — RAM inject (preferred, needs live device test):**
+1. Send 10 `AT+NCOPTTOOL=NCOPTSET,<offset>,0x<word>` commands with synthesized bias words (NCOPTSET reaches DSP1 and changes the optimizer input).
+2. Start the NC Optimizer over MDR (`84 01 00 01`) via `tools/optimizer_trigger.py` / `tools/anc_coeff_inject.py`.
+3. The generation-end handler `FUN_08259090` → `FUN_082bb5d8` byte-swaps the 10 result words and writes `config/optimizer_coeff` to NVDM immediately.
+4. On the next boot, `FUN_082bb468` reads the value back from NVDM and sends it to CXD90050. A post-cycle dump on 2026-11-20 showed the same words and sequence number, and `0x1001A7B8` held the same values.
 
-1. Read `*(0x100040C8)` via `0x1680` to get the heap-allocated 40-byte coefficient buffer address.
-2. Write 10 custom Q4.28 big-endian words to that buffer via `0x1681`.
-3. Power off → `FUN_082bb5d8` saves the buffer to NVDM → persistent.
-4. On next boot → `FUN_082bb468` reads from NVDM → sends to CXD90050 → custom ANC active.
+The DSP transforms the supplied bias, so the words stored in NVDM differ from the injected ones. `tools/anc_coeff_inject.py` dumps NVDM and checks for a non-identity result; power-cycle and re-dump before relying on it, and check stability/howling before listening with audio.
 
-**Path B — Direct CXD90050 DSP write (bypass NVDM):**
+**Still open:** exact control of the stored words (the optimizer result struct at `FUN_081c8c34(param_1) + 0x10` is firmware-side), a measured acoustic improvement, and an end-to-end listening test.
 
-1. Call `FUN_082a144c` indirectly by writing coefficients to the buffer and triggering the coefficient-update flag at `0x100797B0` (bit 0).
-2. This applies coefficients to the DSP immediately, without waiting for power cycle.
-
-**Both blockers cleared (2026-10-26):**
-- ✓ `*(0x100040C8) = 0x1001A7B8` — coefficient buffer address read from live device.
-- ✓ WRITE_ADDRESS verified at `0x1001A7BC` (buffer word[1]) — wrote `0xCAFEBABE`, readback confirmed, original restored.
-- **Remaining:** Write full custom biquad to buffer, verify DSP picks it up (listening test), verify persistence across power cycle.
-
-**Write path status (2026-10-26, all tested):**
+**Write path status (tested 2026-10-26 → 2026-11-20):**
 
 | Path | Status | Detail |
 |---|---|---|
@@ -125,15 +117,15 @@ The decompilation reveals the complete coefficient pipeline. Two inject paths:
 | Physical NOR flash write | **N/A** | NVDM is not in external NOR — it's in AB1562 internal flash. |
 | ATCI COEFSET via relay mode | **Accepted (correct format), DSP effect unverified** | `AT+HWPTOOL=COEFSET,<filter>,<stage>,<b0>,...,<a2>` returns `0x54` for all 20 filter×stage combos. Previous hex-blob format was wrong. |
 | ATCI `AT+CXD90050=NC_COEFFICIENT_SET` | **Accepted, no persistent effect** | 2026-11-20: the subcommand table at `0x082FA2C4` has `NC_COEFFICIENT_SET` (idx 127, handler `0x0821A008`, maxlen 10) and `NC_OPTIMIZE_BATCH` (idx 124). `AT+CXD90050=NC_COEFFICIENT_SET,0x…` ×10 returned `0x4F` (OK), but READ_ADDRESS at `0x1001A7B8` still showed identity, and `config/optimizer_coeff` in NVDM stayed identity. `NC_OPTIMIZE_BATCH` returned `0x30` and wrote nothing. DSP state was restored to identity after the test. |
-| ATCI NCOPTSET via relay mode | **Accepted + RAM write confirmed, NVDM persistence failed** | `AT+NCOPTTOOL=NCOPTSET,<offset>,0x<value>` accepted for all offsets/values. NCOPTGET state change confirms RAM write. Power cycle tests (2026-10-28): NVDM always returns identity after power cycle regardless of NCOPTSET state. NCOPTSET writes to DSP path, not the NVDM save path. |
+| ATCI NCOPTSET via relay mode | **Device-verified: accepted; persistence requires an optimizer run** | `AT+NCOPTTOOL=NCOPTSET,<offset>,0x<value>` accepted for all offsets/values. NCOPTGET state change confirms RAM/DSP input write. Power-cycle tests (2026-10-28) with NCOPTSET alone left NVDM at identity. On 2026-11-20, NCOPTSET + MDR optimizer start changed `config/optimizer_coeff` to a non-identity pattern that survived a power cycle (`tools/anc_coeff_inject.py`). |
 | RAM WRITE_ADDRESS (`0x1681`) injection → NVDM | **Failed (3 attempts)** | 2026-10-28: Markers written to `0x10004058` (struct+0x10), `0x1001A7B8` (heap), and both simultaneously, with and without `optimizer_is_optimized` flag. All three power-cycle tests showed NVDM unchanged (identity). The full decompilation shows these buffers are not the source of either NVDM write path. |
 | DSP realtime (`0x0CD1`–`0x0CD7`) | **Not viable** | BLE/connection management, not audio DSP. |
 | 0x09xx RACE sub-commands on XM4 | **True stub** | 2026-11-20: the 0x09xx handler `FUN_0822B3B8` only logs `hdr_id` and returns; it never parses a payload or allocates a response. The table at `0x0834DB94` cited earlier is a pool of logging format strings, not a subcommand dispatch table. |
 
 **Next steps to resolve (updated 2026-11-20):**
 1. ~~Full firmware decompilation~~ — done: 5406 functions. The power-off batch path is `FUN_08240bf4` → `FUN_08255878(1)` → `FUN_082bb4b8`; the optimizer completion path is `FUN_08259090` → `FUN_082bb5d8`.
-2. **Trigger a real NC Optimizer run with NVDM readback** — `tools/optimizer_trigger.py --start` sends MDR `84 01 00 01`, follows the `0x85` status frames and dumps NVDM before/after. This distinguishes "optimizer wrote identity" from "no write happened".
-3. **Target the optimizer result struct** — `FUN_082bb5d8` reads `FUN_081c8c34(param_1) + 0x10`, not the NCOPTSET buffer. Modifying that struct during an optimizer run is the remaining path to a persistent custom coefficient.
+2. ~~Trigger a real NC Optimizer run with NVDM readback~~ — done 2026-11-20: `tools/optimizer_trigger.py --start` follows the `0x85` frames; combined with NCOPTSET in `tools/anc_coeff_inject.py`, NVDM changed from identity to a non-identity pattern.
+3. **Target the optimizer result struct** — `FUN_082bb5d8` reads `FUN_081c8c34(param_1) + 0x10`, not the NCOPTSET buffer. NCOPTSET bias plus an optimizer run reaches this indirectly and is persistent; direct control of the exact stored words from the host is still open.
 4. **Direct NVDM flash write** — Serialize a properly formatted NVDM record with custom coefficients, find free space in the log-structured store, write via PAGE_PROGRAM. Previous attempt failed (`rc=0x0A`), but PAGE_PROGRAM with `storage_type=1` has not been tested.
 
 ## ANC calibration (`inject`, `verify`, `rollback`)
@@ -142,12 +134,12 @@ The decompilation reveals the complete coefficient pipeline. Two inject paths:
 |---|---|---|
 | `DNC/ALIGN_FF_L/R`, `DNC/ALIGN_FB_L/R` are 108-byte blocks holding five Q4.28 biquads | **Contradicted** | In a real dump these items are in group `CXD90050`, not `DNC`, and each value is 8 bytes of ASCII hex text. |
 | `DNC/HOWLING_PRE_PARAM`, `DNC/HOWLING_DET_PARAM`, `DNC/OPTIMIZER_PARAM` exist | **Contradicted** | None of these items exists in the dump. A 1-byte `DNC/howling_pre_notice_off` exists. |
-| A 40-byte `config/optimizer_coeff` item exists; it holds NC Optimizer output | Device-verified | Firmware strings: `[AC][optimizer] generation end! %x` ×10 and "Cannot write optimizer coeff to nvdm". Two older, deleted records hold real values, decoded as 2 stages of signed big-endian Q4.28; this layout is an interpretation. All active records, including the one on 2026-11-20 after all write experiments, are identity. The item is absent from the 79-item MDR whitelist and ATCI ENVDM writes do not reach it, so a persistent custom coefficient is still not achieved. |
-| Starting NC Optimizer over MDR (`84 01 00 01`) | Device-verified | 2026-10-26 on firmware 2.5.0: status messages `0x85` went WEARING_CONDITION → ATMOSPHERIC_PRESSURE → ANALYZING → FINISHED → NOT_RUNNING in about 15 s (status names from Gadgetbridge). Pressure reported 1.0 atm. `tools/optimizer_trigger.py` reproduces the start/status sequence and adds NVDM before/after dumps; its dry-run path is covered by tests, but the full run has not been executed on a device. |
-| NC Optimizer result is stored immediately | **Unresolved** | Nothing in the NVDM changed after the 2026-10-26 run; after a power cycle `optimizer_coeff` was rewritten, still identity. Static analysis shows a write at generation end (`FUN_082bb5d8`), so an identity result would be indistinguishable from no write. `tools/optimizer_trigger.py` is the device test for this. |
+| A 40-byte `config/optimizer_coeff` item exists; it holds NC Optimizer output | Device-verified | Firmware strings: `[AC][optimizer] generation end! %x` ×10 and "Cannot write optimizer coeff to nvdm". Two older, deleted records hold real values, decoded as 2 stages of signed big-endian Q4.28; this layout is an interpretation. The item is absent from the 79-item MDR whitelist and ATCI ENVDM writes do not reach it. A persistent custom value was achieved on 2026-11-20 via NCOPTSET bias + NC Optimizer start (see below), although the stored words are the DSP-transformed result, not the injected ones. |
+| Starting NC Optimizer over MDR (`84 01 00 01`) | Device-verified | 2026-10-26 on firmware 2.5.0: status messages `0x85` went WEARING_CONDITION → ATMOSPHERIC_PRESSURE → ANALYZING → FINISHED → NOT_RUNNING in about 15 s (status names from Gadgetbridge). Pressure reported 1.0 atm. `tools/optimizer_trigger.py` reproduces the start/status sequence and adds NVDM before/after dumps; the full run was executed on 2026-11-20. In the successful injection run the status sequence stopped at `WEARING_CONDITION`, yet `config/optimizer_coeff` changed, so waiting for `FINISHED` is not required for the write. |
+| NC Optimizer result is stored immediately | **Device-verified (2026-11-20)** | The early 2026-10-26 run wrote an identity result, which was indistinguishable from no write. With NCOPTSET bias applied, starting the optimizer changed `config/optimizer_coeff` to a non-identity 10-word pattern before any power cycle; the post-cycle dump kept the same words and sequence number. `FUN_082bb5d8` is the generation-end writer. |
 | When `optimizer_coeff` is written | Firmware-verified | Two paths: (1) generation end, `FUN_08259090` → `FUN_082bb5d8`, writes the optimizer result struct to NVDM; (2) power off, `FUN_08240bf4` → `FUN_08255878(1)` → `FUN_082bb4b8`, writes firmware state as the first item of the batch (sequence numbers directly before volume, ANC mode, `nc_atm_value`, `nc_is_optimized`, `power_off_reason`, …). Neither path reads the buffers written by NCOPTSET or WRITE_ADDRESS. `nc_is_optimized` is `"1"` in all 32 records. |
 | NVKEY read with RACE `0x0A00` | Device-verified | Four `AB15/<key>` items read live matched the dump byte for byte. Command format from [lx-exe/stealth600-gen3-usb-fix](https://github.com/lx-exe/stealth600-gen3-usb-fix). `config/*` items are not NVKEYs; a RACE command that writes them is not known yet. |
-| Writing a new `config/optimizer_coeff` over RACE works | **Contradicted for direct RACE; achieved via NCOPTSET + optimizer** | Direct RACE write attempts fail. 2026-11-20: a stable synthesized filter was sent with 10 `AT+NCOPTTOOL=NCOPTSET` commands, then the NC Optimizer was started over MDR (`84 01 00 01`). Even though the status sequence stopped at `WEARING_CONDITION`, `config/optimizer_coeff` changed from identity to a non-identity 10-word pattern. A dump after a power cycle showed the **same words and sequence number**, and `0x1001A7B8` held the same values, so the firmware restored them at boot. The DSP algorithm transformed the supplied bias, so output words differ from the injected ones; stability of that output is still being reviewed. |
+| Writing a new `config/optimizer_coeff` over RACE works | **Contradicted for direct RACE; achieved via NCOPTSET + optimizer** | Direct RACE write attempts fail. 2026-11-20: a stable synthesized filter was sent with 10 `AT+NCOPTTOOL=NCOPTSET` commands, then the NC Optimizer was started over MDR (`84 01 00 01`). Even though the status sequence stopped at `WEARING_CONDITION`, `config/optimizer_coeff` changed from identity to a non-identity 10-word pattern. A dump after a power cycle showed the **same words and sequence number**, and `0x1001A7B8` held the same values, so the firmware restored them at boot. The DSP algorithm transformed the supplied bias, so output words differ from the injected ones. Simulated stability with the negated `a1`/`a2` sign convention gave poles 0.9959 / 0.9998 and +4.04 dB at 20 Hz, +2.29 dB at 50 Hz, ~0 dB above 200 Hz (the synthesizer code was not changed); the owner reported no howling. No acoustic attenuation has been measured. |
 | "+6.5 to +7.5 dB extra low-frequency noise reduction" | Code/simulation | This is the simulated magnitude response of the synthesized filter. It is not an ANC measurement. Real noise reduction depends on the acoustic paths, which were never measured. |
 | A bad NVDM checksum cannot bootloop the headset (ROM fallback) | Unverified | No source or test. |
 | Rollback restores the dump "bit-exact" | Unverified | The rollback path only issues page-program commands. NOR flash cannot turn 0 bits back into 1 without an erase, and the emulator in `virtual_device.py` hides this. |
@@ -211,6 +203,13 @@ The same directory also holds 2.6.0, 2.7.1, 2.9.0 and 3.0.1. `MDRID294301`–`29
 | At ±30° a deep notch near 10 kHz appears; ±60° removes it | Reported by a previous session | The measurement script is not in the repository and has not been reproduced. |
 | "Sub-2 ms deterministic latency" | Unverified | Default block is 256 samples at 48 kHz = 5.33 ms. Nothing has been measured end to end. |
 | Content-aware or "real" 3D (instrument positions from stereo) | Not provided | Stereo input cannot recover object positions. See [SPATIAL_ROADMAP.md](SPATIAL_ROADMAP.md). |
+
+## Desktop app
+
+| Claim | Level | Evidence / note |
+|---|---|---|
+| `python3 -m xm4_optimizer.gui` opens a Tkinter app on Linux | Launched here | Window title "XM4 Control - Sony WH-1000XM4"; tabs: Headset, Settings, Firmware, Backup & NVDM, ANC coefficients, Spatial. `xm4-optimizer-gui` is also registered as a console script. |
+| Windows and macOS backends | Code-verified, not device-tested | Windows AF_BTH/PowerShell transport from PR #4 and macOS IOBluetooth Swift bridge from PR #3 were merged into the shared core; no live device runs on those platforms are recorded. See [CREDITS.md](../CREDITS.md). |
 
 ## Privacy: what an NVDM dump contains
 

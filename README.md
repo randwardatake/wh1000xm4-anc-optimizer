@@ -25,14 +25,16 @@ Every claim in this repository is graded by evidence in **[docs/STATUS.md](docs/
 | RACE protocol dispatch table and firmware analysis | — | Firmware-verified; full command table mapped, NVDM handler structure identified ([details](docs/STATUS.md#hardware-access)) |
 | EQ presets for EasyEffects and Equalizer APO | [`presets/`](presets) | Ready to use |
 | ANC filter synthesis and dry-run | `python3 -m xm4_optimizer --mock --dry-run` | Simulation only |
-| `inject` / `verify` / `rollback` of ANC filters | — | **Disabled on hardware.** Their storage model is contradicted by a real dump ([details](docs/STATUS.md#anc-calibration-inject-verify-rollback)). They run with `--mock` only. |
-| Persistent ANC coefficient injection | — | **In progress.** RAM injection failed 3 power-cycle tests: the firmware saves NVDM from its own buffers, not from the RAM written by NCOPTSET. `python3 tools/optimizer_trigger.py --start` runs the NC Optimizer and compares NVDM before/after. See [STATUS.md](docs/STATUS.md). |
+| `inject` / `verify` / `rollback` of ANC filters (legacy tool) | — | **Disabled on hardware.** Their storage model is contradicted by a real dump ([details](docs/STATUS.md#anc-calibration-inject-verify-rollback)). They run with `--mock` only. |
+| Persistent ANC coefficient injection | `python3 tools/anc_coeff_inject.py --mac <MAC> --gain 7.5` | **Device-verified on v2.5.0 (2026-11-20):** NCOPTSET bias + a real NC Optimizer run writes a non-identity `config/optimizer_coeff` that survives a power cycle. Verify the stored words and check for howling; the DSP transforms the bias. ([details](docs/STATUS.md#anc-calibration-inject-verify-rollback)) |
+| Desktop control app (Headset, Settings, Firmware, Backup & NVDM, ANC coefficients, Spatial) | `python3 -m xm4_optimizer.gui` or `xm4-optimizer-gui` | Runs on Linux (launched and checked here); Windows and macOS backends are included but not device-tested here |
 | Spatial audio (AeroSpatial: PipeWire + Steam Audio) | see [aerospatial/pipewire/README.md](aerospatial/pipewire/README.md) | Experimental; failed its first listening test |
-| Custom voice prompt packs | — | Planned ([Roadmap](#roadmap)) |
+| Custom voice prompt packs | — | One Disco Elysium pack was installed and heard on the test unit; the installer script is not in the repo, CLI support is planned ([details](docs/STATUS.md#voice-prompts)) |
 
 ## Requirements
 
 - Linux with BlueZ (`bluetoothctl`), Python 3.10+, `numpy`.
+- For the desktop app, `tkinter` (a system package on many Linux distributions).
 - The headset paired and connected.
 - At least 50% battery, the headset within about 1 m of the adapter, and audio playback paused before long transfers. Do not power off the headset during a write.
 
@@ -108,6 +110,16 @@ python3 -m xm4_optimizer settings set eq-bands 0,0,0,2,6,10   # six gains in dB,
 
 Supported keys: `touch-panel`, `multipoint`, `dsee`, `connection-quality`, `pause-when-removed`, `auto-power-off`, `speak-to-chat`, `voice-guidance`, `eq-preset`, `eq-bands`. Voice guidance uses MDR Table 2; the language **pack** itself is a large CDN download handled by Sony's app and is not implemented here.
 
+## 3c. Persistent ANC coefficient injection (device-verified on v2.5.0)
+
+Back up the NVDM first. The tool sends the synthesized filter as 10 `AT+NCOPTTOOL=NCOPTSET` bias words, starts the NC Optimizer over MDR (`84 01 00 01`), then dumps the NVDM and checks `config/optimizer_coeff`:
+
+```sh
+python3 tools/anc_coeff_inject.py --mac <MAC> --gain 7.5 --out anc_inject
+```
+
+The firmware transforms the supplied bias, so the stored words are **not** the injected ones. Power-cycle the headset and re-dump before using the change with audio, then check stability and listen for howling at low volume. Direct RACE/ATCI NVDM writes do **not** work; the optimizer's generation-end handler is what makes the value persistent ([evidence](docs/STATUS.md#anc-calibration-inject-verify-rollback)).
+
 ## 4. Spatial audio (experimental)
 
 AeroSpatial places the left and right channels on two virtual speakers using an HRTF (Valve Steam Audio). It is stereo virtualization: it cannot recover instrument positions or height from a stereo recording, and it does not decode Sony 360 Reality Audio or Dolby Atmos. The first live Spotify test sounded muffled and collapsed to the center. Fixes are in place but have not passed a new listening test. See the [Linux notes](aerospatial/pipewire/README.md), the [roadmap](docs/SPATIAL_ROADMAP.md) and the [literature review](docs/research/SPATIAL_AUDIO_LITERATURE.md).
@@ -126,15 +138,15 @@ AeroSpatial places the left and right channels on two virtual speakers using an 
 ## Project layout
 
 ```text
-xm4_optimizer/   Python package and CLI (python3 -m xm4_optimizer)
-  transport/     MDR and RACE framing, RFCOMM sockets, in-memory device emulator
+xm4_optimizer/   Python package and CLI (python3 -m xm4_optimizer); gui.py is the Tkinter desktop app
+  transport/     MDR and RACE framing, RFCOMM sockets, in-memory device emulator, Windows/macOS backends
   nvdm/          NVDM parser (validated on a real dump); cxd90050.py holds the unverified biquad model
   dsp/           Q4.28 fixed point, biquad synthesis, stability checks, frequency response
   safety/        dry-run, injector, verifier, rollback (emulator only, see STATUS)
-tools/           backup_nvdm.py, flash_firmware.py, optimizer_trigger.py (NC Optimizer experiment), config_write_probe.py / nvkey_write_probe.py (write-path experiments), Steam Audio download and PipeWire scripts
+tools/           backup_nvdm.py, flash_firmware.py, anc_coeff_inject.py (device-proven), optimizer_trigger.py, mdr_nvdm_write.py, config_write_probe.py / nvkey_write_probe.py (write-path experiments), Steam Audio download and PipeWire scripts
 aerospatial/     C++ spatial audio prototype (Steam Audio + PipeWire)
 presets/         EQ presets
-tests/           430 Python tests (emulator, parser fuzzing, DSP); C++ tests live in aerospatial/tests
+tests/           506 Python tests (501 passed, 5 skipped; emulator, parser fuzzing, DSP); C++ tests live in aerospatial/tests
 docs/            Documentation
 ```
 
@@ -150,10 +162,10 @@ The tests run against an in-memory emulator. Passing tests do not show that a wr
 ## Roadmap
 
 1. **Repository hygiene (done 2026-10-26):** English documentation, evidence ledger, write commands disabled on hardware, licence fixed.
-2. **Firmware reverse engineering (in progress):** v2.5.0 fully decompiled (5406 functions), RACE dispatch table mapped. The two NVDM write paths for `config/optimizer_coeff` are identified: optimizer generation end (`FUN_082bb5d8`) and the power-off batch (`FUN_082bb4b8`). Goal: reach the optimizer result struct so a custom coefficient can be made persistent.
+2. **Firmware reverse engineering (done 2026-11-20):** v2.5.0 fully decompiled (5406 functions), RACE dispatch table mapped, both NVDM write paths for `config/optimizer_coeff` identified (generation end `FUN_082bb5d8`, power-off batch `FUN_082bb4b8`). A persistent custom coefficient was achieved via NCOPTSET bias + optimizer start; the DSP still transforms the bias, so exact coefficient control is open.
 3. **Device-proven tools into the package:** move the tested backup and flash code paths into the library, check firmware files against known hashes, and add **voice-pack** commands (extract, build, install) using the same upload sequence as Sony's app ([fix-whxm4-voice](https://github.com/aaron-p1/fix-whxm4-voice) documents it).
 4. **More Sony models:** per-model profiles, a dump → partition extraction → **redaction** workflow so owners can share data safely, and a contributor guide for forks.
-5. **Apps:** Linux, Windows and Android front ends on a shared core. On Android, features that need root are listed in the normal app and marked "root only".
+5. **Apps:** Tkinter desktop app on a shared core (Linux launched here; Windows/macOS backends included but not device-tested). An Android front end is still to do; on Android, features that need root would be listed in the normal app and marked "root only".
 
 ## Acknowledgments
 
